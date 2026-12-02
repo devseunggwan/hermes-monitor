@@ -173,14 +173,15 @@ These stay on your machine: the plugin sends them nowhere else.
 
 ## Development
 
-Requirements: Python 3.11+ with `pytest` and `fastapi`, and Node.js for the syntax check. The tests use fixtures and make no network calls.
+Requirements: Python 3.11+ with `pytest` and `fastapi`, Node.js for the syntax check, and `uv` for the type check. The tests use fixtures and make no network calls.
 
 ```sh
+uv run --no-project --with ty==1.0.0 --with pytest --with fastapi --with httpx ty check
 python3 -m pytest tests -q
 node --check desktop/plugin.js
 ```
 
-Run the tests from the repository root.
+Run the checks from the repository root. The type check uses [ty](https://docs.astral.sh/ty/), pinned so a new ty release cannot fail it on its own; its settings are in `ty.toml`.
 
 | Path | Role |
 |---|---|
