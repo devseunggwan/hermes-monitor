@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from fastapi.routing import APIRoute
 
 from dashboard import plugin_api
 
@@ -71,8 +72,9 @@ def _write_auth_json(home: Path, credential_pool: dict) -> None:
 
 
 def test_routes_are_relative_and_registered():
-    paths = {route.path for route in plugin_api.router.routes}
-    assert paths == {"/workers", "/quotas"}
+    routes = plugin_api.router.routes
+    assert all(isinstance(route, APIRoute) for route in routes)
+    assert {route.path for route in routes if isinstance(route, APIRoute)} == {"/workers", "/quotas"}
 
 
 def test_deepseek_key_environment_wins_over_files():

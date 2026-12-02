@@ -1,0 +1,11 @@
+# ty settings. Run from the repository root:
+#   uv run --no-project --with ty==1.0.0 --with pytest --with fastapi --with httpx ty check
+# The third-party imports resolve from the environment that command builds.
+
+[environment]
+python-version = "3.11"
+
+[analysis]
+# Hermes core is importable only inside a running Hermes. Every such import sits behind
+# `except Exception` with a fallback, so an unresolved one is expected here.
+allowed-unresolved-imports = ["agent.**"]

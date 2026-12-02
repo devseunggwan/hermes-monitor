@@ -173,14 +173,15 @@ hermes plugins enable hermes-monitor
 
 ## 개발
 
-필요한 것: `pytest` 와 `fastapi` 가 있는 Python 3.11 이상, 문법 검사용 Node.js. 테스트는 fixture 만 쓰고 네트워크를 호출하지 않습니다.
+필요한 것: `pytest` 와 `fastapi` 가 있는 Python 3.11 이상, 문법 검사용 Node.js, 타입 검사용 `uv`. 테스트는 fixture 만 쓰고 네트워크를 호출하지 않습니다.
 
 ```sh
+uv run --no-project --with ty==1.0.0 --with pytest --with fastapi --with httpx ty check
 python3 -m pytest tests -q
 node --check desktop/plugin.js
 ```
 
-테스트는 저장소 루트에서 실행합니다.
+검사는 저장소 루트에서 실행합니다. 타입 검사는 [ty](https://docs.astral.sh/ty/) 를 쓰고, 새 ty 릴리스만으로 검사가 깨지지 않게 버전을 고정했습니다. 설정은 `ty.toml` 에 있습니다.
 
 | 경로 | 역할 |
 |---|---|

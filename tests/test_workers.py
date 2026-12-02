@@ -72,7 +72,7 @@ def test_heartbeat_decides_stalls_when_the_board_has_one():
         {"id": "t_stale", "started_at": NOW - 3600, "last_heartbeat_at": NOW - 121},
         {"id": "t_none", "started_at": NOW - 3600, "last_heartbeat_at": None},
     ]
-    activities = {task["id"]: quiet_tools for task in tasks}
+    activities = {str(task["id"]): quiet_tools for task in tasks}
     # Tool calls a second ago do not hide a heartbeat gone quiet.
     activities["t_stale"] = [event("terminal", {}, NOW - 1)]
 

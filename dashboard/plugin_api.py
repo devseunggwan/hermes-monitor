@@ -41,6 +41,8 @@ except ImportError:  # Loaded by file path by the Hermes plugin loader: no packa
 
     def _load_sibling(name: str) -> Any:
         spec = _ilu.spec_from_file_location(f"hermes_monitor_{name}", Path(__file__).with_name(f"{name}.py"))
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load sibling module {name!r}")
         module = _ilu.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
@@ -680,7 +682,7 @@ def _store_usage(path: Path, key: str, *, reading: dict[str, Any] | None = None,
     A write from another token than the stored one replaces the entry: its reading and backoff
     belong to the login that token signed in to.
     """
-    empty = {"read_at": None, "reading": None, "failed_at": None, "fingerprint": fingerprint}
+    empty: dict[str, Any] = {"read_at": None, "reading": None, "failed_at": None, "fingerprint": fingerprint}
 
     def merge(stored: dict[str, dict[str, Any]]) -> bool:
         entry = stored.setdefault(key, dict(empty))
