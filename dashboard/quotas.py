@@ -157,6 +157,46 @@ def reading_record(snapshot: Any) -> dict[str, Any] | None:
     return {"plan": plan if isinstance(plan, str) else None, "windows": windows}
 
 
+# Window names in Anthropic's ``anthropic-ratelimit-unified-<window>-*`` response headers, mapped to
+# the labels agent.account_usage gives the same windows.
+_HEADER_WINDOW_LABELS = {"5h": "five_hour", "7d": "seven_day"}
+READING_ORIGIN_HEADERS = "response_headers"
+
+
+def header_reading(record: Any) -> dict[str, Any] | None:
+    """Usage reading built from a Hermes record of Anthropic's unified rate-limit response headers.
+
+    The record keeps, per window, a utilization fraction (``0.48`` = 48 %), its reset epoch and the
+    time Hermes received it. Returns the reading shape the transforms accept, plus ``received_at``
+    (the newest window's receive time), or ``None`` when the record has no usable window.
+    """
+    raw = _value(record, "windows")
+    if not isinstance(raw, Mapping):
+        return None
+    windows = []
+    received = []
+    for name, values in raw.items():
+        if not isinstance(values, Mapping):
+            continue
+        try:
+            fraction = float(values.get("utilization"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if fraction != fraction or fraction in (float("inf"), float("-inf")):
+            continue
+        windows.append({
+            "label": _HEADER_WINDOW_LABELS.get(str(name), str(name)),
+            "used_percent": round(fraction * 100, 1),
+            "reset_at": _epoch(values.get("reset")),
+        })
+        captured_at = _epoch(values.get("captured_at"))
+        if captured_at is not None:
+            received.append(captured_at)
+    if not windows or not received:
+        return None
+    return {"plan": None, "windows": windows, "received_at": max(received)}
+
+
 def _claude(source: Any) -> dict[str, Any]:
     if source is None or isinstance(source, BaseException):
         return {"id": "claude", "label": "Claude", "status": "n/a", "windows": []}
@@ -272,6 +312,19 @@ def _account(raw: Any, transform: Any, index: int, now: int | None = None) -> di
         result["windows"] = [_with_pace(window, sampled_at) for window in windows]
     if stale_since is not None and status == "ok":
         result["stale_since"] = stale_since
+    if metadata.get("reading_origin") == READING_ORIGIN_HEADERS and status in ("ok", "exhausted") and not estimated:
+        # Figures from the rate-limit headers of Hermes's last request on this account, not from the
+        # usage API: say so and when, and mark windows whose reset has passed since (their figure is
+        # the one before that reset).
+        result["reading_origin"] = READING_ORIGIN_HEADERS
+        if isinstance(read_at, (int, float)):
+            result["reading_at"] = int(read_at)
+        if now is not None:
+            result["windows"] = [
+                {**{k: v for k, v in window.items() if k != "pace"}, "reset_passed": True}
+                if isinstance(window.get("reset_at"), int) and window["reset_at"] <= now else window
+                for window in result["windows"]
+            ]
     if estimated:
         result["estimated"] = True
     pool_entries = metadata.get("pool_entries")

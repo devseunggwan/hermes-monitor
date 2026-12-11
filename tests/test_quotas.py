@@ -536,6 +536,67 @@ def test_reading_record_keeps_what_the_transforms_read_and_round_trips():
         assert reading_record(empty) is None
 
 
+# A Hermes header record as written for a 200 on an inference-only OAuth token: 7d window only.
+def _header_record(utilization=0.48, reset=NOW + 86_400, captured_at=NOW - 120, **extra_windows):
+    windows = {"7d": {"utilization": utilization, "reset": reset, "status": "allowed", "captured_at": captured_at}}
+    windows.update(extra_windows)
+    return {"captured_at": captured_at, "token_fingerprint": "sha256:0123456789abcdef", "status_code": 200,
+            "fields": {"status": "allowed", "representative_claim": "seven_day"}, "windows": windows}
+
+
+def test_header_reading_turns_fractions_into_percent_and_keeps_names():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record(
+        **{"5h": {"utilization": 0.0184, "reset": NOW + 600, "captured_at": NOW - 4000},
+           "7d_opus": {"utilization": 1.2, "captured_at": NOW - 4000},
+           "broken": {"utilization": "x", "captured_at": NOW}}))
+    assert reading == {"plan": None, "received_at": NOW - 120, "windows": [
+        {"label": "seven_day", "used_percent": 48.0, "reset_at": NOW + 86_400},
+        {"label": "five_hour", "used_percent": 1.8, "reset_at": NOW + 600},
+        {"label": "7d_opus", "used_percent": 120.0, "reset_at": None},
+    ]}
+    for empty in (None, {}, {"windows": []}, {"windows": {"7d": {"utilization": "nan", "captured_at": NOW}}},
+                  {"windows": {"7d": {"utilization": 0.5}}}):
+        assert header_reading(empty) is None
+
+
+def test_a_header_reading_says_where_and_when_it_came_from():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record())
+    assert reading is not None
+    account = _account(reading, reading_origin="response_headers", read_at=reading["received_at"])
+    assert account["status"] == "ok"
+    assert account["reading_origin"] == "response_headers" and account["reading_at"] == NOW - 120
+    assert [(w["label"], w["used_percent"]) for w in account["windows"]] == [("week", 48.0)]
+    assert "reset_passed" not in account["windows"][0]
+    # A usage-API reading carries none of it.
+    plain = _account(_hermes_claude())
+    assert "reading_origin" not in plain and "reading_at" not in plain
+
+
+def test_a_header_window_past_its_reset_shows_its_last_figure_marked_passed():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record(utilization=1.0, reset=NOW - 60, captured_at=NOW - 3 * 86_400))
+    assert reading is not None
+    account = _account(reading, reading_origin="response_headers", read_at=reading["received_at"])
+    # 100% before a reset that has passed is not a hit limit now.
+    assert account["status"] == "ok"
+    assert account["windows"][0]["used_percent"] == 100.0 and account["windows"][0]["reset_passed"] is True
+    assert "pace" not in account["windows"][0]
+
+
+def test_a_full_header_window_before_its_reset_is_exhausted():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record(utilization=1.0))
+    assert reading is not None
+    account = _account(reading, reading_origin="response_headers", read_at=reading["received_at"])
+    assert account["status"] == "exhausted" and account["reading_origin"] == "response_headers"
+
+
 def load_tests(loader, tests, pattern):
     suite = unittest.TestSuite()
     for name, value in globals().items():

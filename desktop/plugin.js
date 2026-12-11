@@ -110,6 +110,8 @@ function expectedPct(win) {
 
 /** Threshold color, raised to at least orange while the window is on pace to run out before reset. */
 function windowColor(win, pct) {
+  // A figure from before the window's reset says nothing about its usage now.
+  if (win?.reset_passed === true) return 'var(--ui-text-quaternary)'
   const base = quotaColor(pct)
   return base === GREEN && exhaustsAt(win) !== null ? ORANGE : base
 }
@@ -614,7 +616,12 @@ function renderWindowDetail(win, key) {
       jsx('span', {
         className: 'text-right text-(--ui-text-quaternary)',
         style: { width: '7rem', flex: '0 0 7rem', whiteSpace: 'nowrap' },
-        children: win.reset_at != null ? `reset ${formatResetTime(win.reset_at)}` : 'n/a'
+        title: win.reset_passed === true && win.reset_at != null
+          ? `Reset at ${formatResetTime(win.reset_at)}; the figure is from before that reset`
+          : undefined,
+        children: win.reset_at == null
+          ? 'n/a'
+          : (win.reset_passed === true ? 'reset passed' : `reset ${formatResetTime(win.reset_at)}`)
       }, 'reset')
     ]
   }, key)
@@ -672,6 +679,8 @@ function accountView(account, index) {
     estimated: a.estimated === true,
     poolEntries: Number.isInteger(a.pool_entries) && a.pool_entries > 1 ? a.pool_entries : null,
     staleSince: Number.isFinite(a.stale_since) ? a.stale_since : null,
+    // Figures from the rate-limit headers of Hermes's last request, not the usage API.
+    headersAt: a.reading_origin === 'response_headers' && Number.isFinite(a.reading_at) ? a.reading_at : null,
     // Non-object window entries are dropped here: a malformed payload must never
     // throw while the statusbar is rendering.
     windows: Array.isArray(a.windows) ? a.windows.filter(win => win && typeof win === 'object') : [],
@@ -769,6 +778,14 @@ function renderAccountRow(raw, index, providerIndex) {
               ? (account.estimated ? '· exhausted (estimated)' : '· exhausted')
               : `· cached ${formatResetTime(account.staleSince)}`
           }, 'state')
+        : null,
+      account.headersAt != null
+        ? jsx('span', {
+            className: 'text-[0.625rem] text-(--ui-text-quaternary)',
+            style: { lineHeight: 1.3, whiteSpace: 'nowrap' },
+            title: 'The usage API cannot be read for this account: figures come from the rate-limit headers of Hermes\'s last request with it',
+            children: `· headers ${formatResetTime(account.headersAt)}`
+          }, 'headers')
         : null,
       account.poolEntries
         ? jsx('span', {
