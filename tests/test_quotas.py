@@ -551,14 +551,44 @@ def test_header_reading_turns_fractions_into_percent_and_keeps_names():
         **{"5h": {"utilization": 0.0184, "reset": NOW + 600, "captured_at": NOW - 4000},
            "7d_opus": {"utilization": 1.2, "captured_at": NOW - 4000},
            "broken": {"utilization": "x", "captured_at": NOW}}))
-    assert reading == {"plan": None, "received_at": NOW - 120, "windows": [
-        {"label": "seven_day", "used_percent": 48.0, "reset_at": NOW + 86_400},
-        {"label": "five_hour", "used_percent": 1.8, "reset_at": NOW + 600},
-        {"label": "7d_opus", "used_percent": 120.0, "reset_at": None},
-    ]}
+    # 5h and 7d_opus are still current at the newest response, so the oldest of them dates the reading.
+    assert reading is not None and reading["received_at"] == NOW - 4000 and reading["plan"] is None
+    assert [(w["label"], round(w["used_percent"], 6), w["reset_at"]) for w in reading["windows"]] == [
+        ("seven_day", 48.0, NOW + 86_400),
+        ("five_hour", 1.84, NOW + 600),
+        ("7d_opus", 120.0, None),
+    ]
     for empty in (None, {}, {"windows": []}, {"windows": {"7d": {"utilization": "nan", "captured_at": NOW}}},
                   {"windows": {"7d": {"utilization": 0.5}}}):
         assert header_reading(empty) is None
+
+
+def test_a_window_that_reset_before_the_newest_response_does_not_age_the_reading():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record(**{"5h": {"utilization": 0.3, "reset": NOW - 3600, "captured_at": NOW - 9000}}))
+    assert reading is not None and reading["received_at"] == NOW - 120
+
+
+def test_a_bench_after_an_older_kept_window_is_not_overridden_by_a_newer_one():
+    from dashboard.quotas import header_reading
+
+    # 7d arrived after the bench, but the 5h figure Hermes kept is from before it.
+    reading = header_reading(_header_record(
+        captured_at=NOW - 60, **{"5h": {"utilization": 0.4, "reset": NOW + 3600, "captured_at": NOW - 1800}}))
+    assert reading is not None
+    account = _account(reading, reading_origin="response_headers", read_at=reading["received_at"],
+                       exhausted_until=NOW + 3600, benched_at=NOW - 600)
+    assert account["status"] == "exhausted" and account["estimated"] is True
+
+
+def test_a_header_window_just_under_its_limit_is_not_exhausted():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record(utilization=0.9999))
+    assert reading is not None
+    account = _account(reading, reading_origin="response_headers", read_at=reading["received_at"])
+    assert account["status"] == "ok"
 
 
 def test_a_header_reading_says_where_and_when_it_came_from():

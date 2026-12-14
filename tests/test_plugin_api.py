@@ -1880,6 +1880,22 @@ def test_header_records_come_from_each_profiles_own_home_and_only_for_anthropic(
     assert seen == []
 
 
+def test_a_header_record_only_a_later_profile_has_still_shows(tmp_path):
+    def records(home):
+        return {"a": _header_record_for("token-a")} if home.name == "alpha" else {}
+
+    snapshots = [_oauth_snapshot("a", "token-a")]
+    for names in (("default", "alpha"), ("alpha", "default")):
+        profiles = [(name, tmp_path / name) for name in names]
+        with patch.object(plugin_api, "_snapshot_pool_for_profile", side_effect=lambda *a, **k: snapshots), \
+                patch.object(plugin_api, "_read_header_records", side_effect=records), \
+                patch.object(plugin_api, "_fetch_account_usage", return_value=None):
+            source = asyncio.run(plugin_api._collect_usage_provider_cross_profile("anthropic", profiles, "Claude"))
+        assert source is not None
+        row = source["accounts"][0]
+        assert row["reading_origin"] == "response_headers" and row["profile"] == names[0]
+
+
 def test_read_header_records_uses_hermes_reader_and_degrades_without_it(tmp_path):
     calls = []
     module = SimpleNamespace(

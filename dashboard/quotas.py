@@ -167,8 +167,12 @@ def header_reading(record: Any) -> dict[str, Any] | None:
     """Usage reading built from a Hermes record of Anthropic's unified rate-limit response headers.
 
     The record keeps, per window, a utilization fraction (``0.48`` = 48 %), its reset epoch and the
-    time Hermes received it. Returns the reading shape the transforms accept, plus ``received_at``
-    (the newest window's receive time), or ``None`` when the record has no usable window.
+    time Hermes received it. Returns the reading shape the transforms accept, plus ``received_at``,
+    or ``None`` when the record has no usable window. Hermes keeps a window a later response omitted
+    with its older receive time, so ``received_at`` is the oldest receive time among windows that had
+    not reset by the newest response: a reading counts as taken after a bench only when every current
+    window in it was. Percentages keep full precision so that 99.99 %
+    does not read as a hit limit; the renderer rounds.
     """
     raw = _value(record, "windows")
     if not isinstance(raw, Mapping):
@@ -184,17 +188,22 @@ def header_reading(record: Any) -> dict[str, Any] | None:
             continue
         if fraction != fraction or fraction in (float("inf"), float("-inf")):
             continue
+        reset_at = _epoch(values.get("reset"))
         windows.append({
             "label": _HEADER_WINDOW_LABELS.get(str(name), str(name)),
-            "used_percent": round(fraction * 100, 1),
-            "reset_at": _epoch(values.get("reset")),
+            "used_percent": fraction * 100,
+            "reset_at": reset_at,
         })
         captured_at = _epoch(values.get("captured_at"))
         if captured_at is not None:
-            received.append(captured_at)
+            received.append((captured_at, reset_at))
     if not windows or not received:
         return None
-    return {"plan": None, "windows": windows, "received_at": max(received)}
+    newest = max(captured for captured, _ in received)
+    # A window that had already reset by the newest response is shown as reset, not as a current
+    # figure, so its old receive time does not age the reading.
+    current = [captured for captured, reset_at in received if reset_at is None or reset_at > newest]
+    return {"plan": None, "windows": windows, "received_at": min(current) if current else newest}
 
 
 def _claude(source: Any) -> dict[str, Any]:

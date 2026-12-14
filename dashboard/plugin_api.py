@@ -1172,6 +1172,24 @@ def _reading_rank(account: dict[str, Any]) -> int:
     return 1 if account.get("reading_origin") == READING_ORIGIN_HEADERS else 0
 
 
+_READING_FIELDS = ("source", "read_at", "stale_since", "reading_origin")
+
+
+def _reading_key(account: dict[str, Any]) -> tuple[int, float]:
+    return _reading_rank(account), -(account.get("read_at") or 0.0)
+
+
+def _adopt_better_reading(kept: dict[str, Any], other: dict[str, Any]) -> None:
+    """Move *other*'s reading onto *kept* when it ranks higher; every other field stays *kept*'s."""
+    if _reading_key(other) >= _reading_key(kept):
+        return
+    for field in _READING_FIELDS:
+        if field in other:
+            kept[field] = other[field]
+        else:
+            kept.pop(field, None)
+
+
 def _merge_same_account(
     order: list[str], accounts_by_id: dict[str, dict[str, Any]], entry_active: dict[str, bool]
 ) -> list[str]:
@@ -1198,8 +1216,7 @@ def _merge_same_account(
         if entry_id != group[0]:
             continue  # the group's row is placed where its first entry was
         members = group
-        kept = min(members, key=lambda member: (
-            _reading_rank(accounts_by_id[member]), -(accounts_by_id[member].get("read_at") or 0.0), members.index(member)))
+        kept = min(members, key=lambda member: (*_reading_key(accounts_by_id[member]), members.index(member)))
         row = {**accounts_by_id[kept], "pool_entries": len(members)}
         # A bench on any entry is the account's: carry the newest one so the transform can still
         # weigh it against the kept reading's time.
@@ -1271,6 +1288,9 @@ async def _collect_usage_provider_cross_profile(
                     singleton_active = bool(account.get("active"))
                 continue
             if entry_id in accounts_by_id:
+                # The same entry listed by another profile: its reading may be the better one (e.g. only
+                # that profile's home recorded headers for it). Keep the first profile's row and state.
+                _adopt_better_reading(accounts_by_id[entry_id], account)
                 continue
             accounts_by_id[entry_id] = account
             order.append(entry_id)
