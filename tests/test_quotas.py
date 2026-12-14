@@ -536,6 +536,110 @@ def test_reading_record_keeps_what_the_transforms_read_and_round_trips():
         assert reading_record(empty) is None
 
 
+# A Hermes header record as written for a 200 on an inference-only OAuth token: 7d window only.
+def _header_record(utilization=0.48, reset=NOW + 86_400, captured_at=NOW - 120, **extra_windows):
+    windows = {"7d": {"utilization": utilization, "reset": reset, "status": "allowed", "captured_at": captured_at}}
+    windows.update(extra_windows)
+    return {"captured_at": captured_at, "token_fingerprint": "sha256:0123456789abcdef", "status_code": 200,
+            "fields": {"status": "allowed", "representative_claim": "seven_day"}, "windows": windows}
+
+
+def test_header_reading_turns_fractions_into_percent_and_keeps_names():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record(
+        **{"5h": {"utilization": 0.0184, "reset": NOW + 600, "captured_at": NOW - 4000},
+           "7d_opus": {"utilization": 1.2, "captured_at": NOW - 4000},
+           "broken": {"utilization": "x", "captured_at": NOW}}))
+    # 5h and 7d_opus are still current at the newest response, so the oldest of them dates the reading.
+    assert reading is not None and reading["received_at"] == NOW - 4000 and reading["plan"] is None
+    assert [(w["label"], round(w["used_percent"], 6), w["reset_at"]) for w in reading["windows"]] == [
+        ("seven_day", 48.0, NOW + 86_400),
+        ("five_hour", 1.84, NOW + 600),
+        ("7d_opus", 120.0, None),
+    ]
+    for empty in (None, {}, {"windows": []}, {"windows": {"7d": {"utilization": "nan", "captured_at": NOW}}},
+                  {"windows": {"7d": {"utilization": 0.5}}}):
+        assert header_reading(empty) is None
+
+
+def test_a_window_that_reset_before_the_newest_response_does_not_age_the_reading():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record(**{"5h": {"utilization": 0.3, "reset": NOW - 3600, "captured_at": NOW - 9000}}))
+    assert reading is not None and reading["received_at"] == NOW - 120
+
+
+def test_a_bench_after_an_older_kept_window_is_not_overridden_by_a_newer_one():
+    from dashboard.quotas import header_reading
+
+    # 7d arrived after the bench, but the 5h figure Hermes kept is from before it.
+    reading = header_reading(_header_record(
+        captured_at=NOW - 60, **{"5h": {"utilization": 0.4, "reset": NOW + 3600, "captured_at": NOW - 1800}}))
+    assert reading is not None
+    account = _account(reading, reading_origin="response_headers", read_at=reading["received_at"],
+                       exhausted_until=NOW + 3600, benched_at=NOW - 600)
+    assert account["status"] == "exhausted" and account["estimated"] is True
+
+
+def test_header_windows_received_apart_get_no_pace_and_together_keep_it():
+    from dashboard.quotas import header_reading
+
+    together = header_reading(_header_record(captured_at=NOW - 60))
+    apart = header_reading(_header_record(
+        captured_at=NOW - 60, **{"5h": {"utilization": 0.2, "reset": NOW + 3 * 3600, "captured_at": NOW - 3600}}))
+    assert together is not None and apart is not None
+    kept = _account(together, reading_origin="response_headers", read_at=together["received_at"])
+    dropped = _account(apart, reading_origin="response_headers", read_at=apart["received_at"])
+    assert "pace" in kept["windows"][0]
+    assert dropped["status"] == "ok" and all("pace" not in window for window in dropped["windows"])
+
+
+def test_a_header_window_just_under_its_limit_is_not_exhausted():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record(utilization=0.9999))
+    assert reading is not None
+    account = _account(reading, reading_origin="response_headers", read_at=reading["received_at"])
+    assert account["status"] == "ok"
+
+
+def test_a_header_reading_says_where_and_when_it_came_from():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record())
+    assert reading is not None
+    account = _account(reading, reading_origin="response_headers", read_at=reading["received_at"])
+    assert account["status"] == "ok"
+    assert account["reading_origin"] == "response_headers" and account["reading_at"] == NOW - 120
+    assert [(w["label"], w["used_percent"]) for w in account["windows"]] == [("week", 48.0)]
+    assert "reset_passed" not in account["windows"][0]
+    # A usage-API reading carries none of it.
+    plain = _account(_hermes_claude())
+    assert "reading_origin" not in plain and "reading_at" not in plain
+
+
+def test_a_header_window_past_its_reset_shows_its_last_figure_marked_passed():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record(utilization=1.0, reset=NOW - 60, captured_at=NOW - 3 * 86_400))
+    assert reading is not None
+    account = _account(reading, reading_origin="response_headers", read_at=reading["received_at"])
+    # 100% before a reset that has passed is not a hit limit now.
+    assert account["status"] == "ok"
+    assert account["windows"][0]["used_percent"] == 100.0 and account["windows"][0]["reset_passed"] is True
+    assert "pace" not in account["windows"][0]
+
+
+def test_a_full_header_window_before_its_reset_is_exhausted():
+    from dashboard.quotas import header_reading
+
+    reading = header_reading(_header_record(utilization=1.0))
+    assert reading is not None
+    account = _account(reading, reading_origin="response_headers", read_at=reading["received_at"])
+    assert account["status"] == "exhausted" and account["reading_origin"] == "response_headers"
+
+
 def load_tests(loader, tests, pattern):
     suite = unittest.TestSuite()
     for name, value in globals().items():

@@ -38,7 +38,7 @@ except ImportError:  # Windows: the store is then guarded within one process onl
 
 try:
     from .pool_sync import StatusRun, build_pool_sync_response
-    from .quotas import build_quotas_response, reading_record
+    from .quotas import READING_ORIGIN_HEADERS, build_quotas_response, header_reading, reading_record
     from .workers import build_workers_response, hash_arguments
 except ImportError:  # Loaded by file path by the Hermes plugin loader: no package, no sys.path entry.
     import importlib.util as _ilu
@@ -55,6 +55,7 @@ except ImportError:  # Loaded by file path by the Hermes plugin loader: no packa
 
     _quotas = _load_sibling("quotas")
     build_quotas_response, reading_record = _quotas.build_quotas_response, _quotas.reading_record
+    header_reading, READING_ORIGIN_HEADERS = _quotas.header_reading, _quotas.READING_ORIGIN_HEADERS
     _workers = _load_sibling("workers")
     build_workers_response, hash_arguments = _workers.build_workers_response, _workers.hash_arguments
     _pool_sync = _load_sibling("pool_sync")
@@ -750,6 +751,38 @@ def _merge_stored_usage() -> None:
             _last_failure[key] = failed_at
 
 
+def _read_header_records(home_path: Path) -> dict[str, Any]:
+    """Unified rate-limit header records Hermes kept for *home_path*'s pool entries, by entry id.
+
+    Hermes writes them only when its build carries ``agent.anthropic_unified_usage``; without that
+    module, or with no file, there are none. A plain file read that never writes.
+    """
+    try:
+        module = importlib.import_module("agent.anthropic_unified_usage")
+        records = module.read_record(module.record_path(home_path))
+    except Exception:
+        return {}
+    return records if isinstance(records, dict) else {}
+
+
+def _secret_fingerprint(token: str) -> str:
+    """``sha256:<16 hex>``, the form Hermes stores beside a header record for its token."""
+    return "sha256:" + hashlib.sha256(token.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+
+
+def _header_fallback(record: Any, snapshot: _PoolEntrySnapshot) -> dict[str, Any] | None:
+    """Reading from the entry's header record, when the record is known to belong to its current token.
+
+    A record without a fingerprint, or an entry whose token cannot be read now (e.g. an expired
+    borrowed login), cannot be tied to the current login and is not shown.
+    """
+    if not isinstance(record, dict) or not snapshot.access_token:
+        return None
+    if record.get("token_fingerprint") != _secret_fingerprint(snapshot.access_token):
+        return None
+    return header_reading(record)
+
+
 def _email_matches_token(provider: str, snapshot: _PoolEntrySnapshot, email: str | None) -> bool:
     """Whether *email* is known to belong to the snapshot's current credential.
 
@@ -774,12 +807,15 @@ async def _collect_usage_from_snapshots(
     shared: dict[str, Any] | None,
     active: bool = False,
     force: bool = False,
+    header_records: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Collect usage from a profile's immutable snapshots, strictly read-only.
 
     An expired OAuth token is fetched as-is (and reports ``n/a`` on failure); it is never
     refreshed. The first priority-sorted account is marked active only for the backend's own
     profile, without invoking the mutating ``CredentialPool.peek()``/``select()`` path.
+    An account the usage API gives no figures for (none read, none held) falls back to the
+    rate-limit headers Hermes recorded for it in *header_records*, flagged as such.
     """
     if not snapshots:
         return {"pool_size": 0, "provider_label": label, "failure": None, "accounts": []}
@@ -794,26 +830,38 @@ async def _collect_usage_from_snapshots(
     active_index = next(
         (i for i, snapshot in enumerate(snapshots) if snapshot.exhausted_until is None and not snapshot.dead), 0
     )
+    accounts = []
+    for index, snapshot in enumerate(snapshots):
+        source, stale_since = results[index]
+        read_at = _read_at(provider, snapshot.entry_id)
+        origin = None
+        if source is None and header_records and snapshot.entry_id is not None:
+            fallback = _header_fallback(header_records.get(snapshot.entry_id), snapshot)
+            if fallback is not None:
+                source, read_at, origin = fallback, float(fallback["received_at"]), READING_ORIGIN_HEADERS
+        account = {
+            "entry_id": snapshot.entry_id,
+            "account_label": _safe_account_label(snapshot, index, secrets),
+            "account_email": emails[index],
+            # Merge key only; never part of the payload (build_quotas_response picks its fields).
+            "identity_email": emails[index] if _email_matches_token(provider, snapshot, emails[index]) else None,
+            "active": active and index == active_index,
+            "source": source,
+            "stale_since": stale_since,
+            "exhausted_until": snapshot.exhausted_until,
+            "benched_at": snapshot.benched_at,
+            "read_at": read_at,
+            # Cross-profile merge key only; never part of the payload (build_quotas_response picks its fields).
+            "credential_fingerprint": _secret_fingerprint(snapshot.access_token) if snapshot.access_token else None,
+        }
+        if origin is not None:
+            account["reading_origin"] = origin
+        accounts.append(account)
     return {
         "pool_size": len(snapshots),
         "provider_label": label,
         "failure": None,
-        "accounts": [
-            {
-                "entry_id": snapshot.entry_id,
-                "account_label": _safe_account_label(snapshot, index, secrets),
-                "account_email": emails[index],
-                # Merge key only; never part of the payload (build_quotas_response picks its fields).
-                "identity_email": emails[index] if _email_matches_token(provider, snapshot, emails[index]) else None,
-                "active": active and index == active_index,
-                "source": results[index][0],
-                "stale_since": results[index][1],
-                "exhausted_until": snapshot.exhausted_until,
-                "benched_at": snapshot.benched_at,
-                "read_at": _read_at(provider, snapshot.entry_id),
-            }
-            for index, snapshot in enumerate(snapshots)
-        ],
+        "accounts": accounts,
     }
 
 
@@ -1121,13 +1169,43 @@ def _snapshot_pool_for_profile(
         _reset_secret_scope(secret_token)
 
 
+def _reading_rank(account: dict[str, Any]) -> int:
+    """0 usage API reading, 1 recorded headers, 2 none: an older API reading still beats newer headers."""
+    if account.get("source") is None:
+        return 2
+    return 1 if account.get("reading_origin") == READING_ORIGIN_HEADERS else 0
+
+
+_READING_FIELDS = ("source", "read_at", "stale_since", "reading_origin")
+
+
+def _reading_key(account: dict[str, Any]) -> tuple[int, float]:
+    return _reading_rank(account), -(account.get("read_at") or 0.0)
+
+
+def _adopt_better_reading(kept: dict[str, Any], other: dict[str, Any]) -> None:
+    """Move *other*'s reading onto *kept* when both hold the same credential and *other*'s ranks
+    higher; every other field stays *kept*'s. Profiles can keep one entry id for different logins."""
+    fingerprint = kept.get("credential_fingerprint")
+    if fingerprint is None or other.get("credential_fingerprint") != fingerprint:
+        return
+    if _reading_key(other) >= _reading_key(kept):
+        return
+    for field in _READING_FIELDS:
+        if field in other:
+            kept[field] = other[field]
+        else:
+            kept.pop(field, None)
+
+
 def _merge_same_account(
     order: list[str], accounts_by_id: dict[str, dict[str, Any]], entry_active: dict[str, bool]
 ) -> list[str]:
     """Collapse pool entries signed in to one account (same email) into one row.
 
     Two entries of one login report one quota, so listing both shows an account twice. The row
-    kept is the one with the newest reading (then pool order) and takes the newest bench of any
+    kept prefers a usage API reading over recorded headers, then the newest reading, then pool
+    order, and takes the newest bench of any
     entry; it is active when any of its entries is, and carries how many entries it stands for.
     Rows whose email is not confirmed for their current token (``identity_email``) stay apart.
     """
@@ -1146,7 +1224,7 @@ def _merge_same_account(
         if entry_id != group[0]:
             continue  # the group's row is placed where its first entry was
         members = group
-        kept = min(members, key=lambda member: (-(accounts_by_id[member].get("read_at") or 0.0), members.index(member)))
+        kept = min(members, key=lambda member: (*_reading_key(accounts_by_id[member]), members.index(member)))
         row = {**accounts_by_id[kept], "pool_entries": len(members)}
         # A bench on any entry is the account's: carry the newest one so the transform can still
         # weigh it against the kept reading's time.
@@ -1196,9 +1274,12 @@ async def _collect_usage_provider_cross_profile(
             continue
         if snapshots is None:
             continue
+        # Only Anthropic responses carry the unified headers Hermes records.
+        header_records = await asyncio.to_thread(_read_header_records, home_path) if provider == "anthropic" else None
         try:
             envelope = await _collect_usage_from_snapshots(
-                provider, snapshots, label, shared, active=profile_index == 0, force=force
+                provider, snapshots, label, shared, active=profile_index == 0, force=force,
+                header_records=header_records,
             )
         except Exception as error:
             failures.add(_failure_name(error))
@@ -1215,6 +1296,9 @@ async def _collect_usage_provider_cross_profile(
                     singleton_active = bool(account.get("active"))
                 continue
             if entry_id in accounts_by_id:
+                # The same entry listed by another profile: its reading may be the better one (e.g. only
+                # that profile's home recorded headers for it). Keep the first profile's row and state.
+                _adopt_better_reading(accounts_by_id[entry_id], account)
                 continue
             accounts_by_id[entry_id] = account
             order.append(entry_id)

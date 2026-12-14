@@ -1727,6 +1727,17 @@ def test_merging_keeps_the_newest_reading_of_equal_rank():
         assert _merge(rows)["entry_id"] == "new"
 
 
+def test_merging_keeps_an_older_usage_api_reading_over_newer_headers():
+    api = {"entry_id": "api", "source": _usage_snapshot(10), "read_at": NOW - 600}
+    headers = {"entry_id": "headers", "source": _usage_snapshot(95), "read_at": NOW - 120,
+               "reading_origin": "response_headers"}
+    empty = {"entry_id": "empty", "source": None}
+    for rows in ([api, headers, empty], [empty, headers, api]):
+        assert _merge(rows)["entry_id"] == "api"
+    # With no API reading, recorded headers still beat an entry that has nothing.
+    assert _merge([empty, headers])["entry_id"] == "headers"
+
+
 def test_merging_keeps_a_newer_bench_from_another_entry():
     until = NOW + 2 * 86_400
     row = _merge([
@@ -1786,6 +1797,156 @@ def test_pool_entries_signed_in_to_one_account_show_as_one_row():
     assert claude["status"] == "ok" and claude["account_label"] == "second"
     assert claude["pool_size"] == 3  # pool entries, not rows
     assert "identity_email" not in json.dumps(claude)
+
+
+# A Hermes header record as written for a 200 on an inference-only OAuth token: 7d window only.
+def _header_record_for(token, utilization=0.48, captured_at=NOW - 120):
+    return {
+        "captured_at": captured_at, "status_code": 200, "token_fingerprint": plugin_api._secret_fingerprint(token),
+        "fields": {"status": "allowed", "representative_claim": "seven_day"},
+        "windows": {"7d": {"utilization": utilization, "reset": NOW + 86_400, "status": "allowed",
+                           "captured_at": captured_at}},
+    }
+
+
+def test_secret_fingerprint_matches_the_form_hermes_writes():
+    # sha256("canary-value-must-not-appear")[:16], the digest Hermes stores beside a record.
+    import hashlib
+
+    expected = "sha256:" + hashlib.sha256(CANARY.encode("utf-8")).hexdigest()[:16]
+    assert plugin_api._secret_fingerprint(CANARY) == expected
+
+
+def test_unreadable_usage_api_falls_back_to_recorded_headers():
+    snapshots = [_oauth_snapshot("a", "token-a"), _oauth_snapshot("b", "token-b")]
+    records = {"a": _header_record_for("token-a"), "b": _header_record_for("token-b")}
+
+    def usage(provider, api_key=None, use_pool=True):
+        return _usage_snapshot() if api_key == "token-b" else None
+
+    with patch.object(plugin_api, "_fetch_account_usage", side_effect=usage):
+        envelope = asyncio.run(plugin_api._collect_usage_from_snapshots(
+            "anthropic", snapshots, "Claude", {}, active=True, header_records=records))
+    by_id = {account["entry_id"]: account for account in envelope["accounts"]}
+    assert by_id["a"]["reading_origin"] == "response_headers" and by_id["a"]["read_at"] == NOW - 120
+    assert by_id["a"]["source"]["windows"] == [{"label": "seven_day", "used_percent": 48.0, "reset_at": NOW + 86_400}]
+    # The usage API answered for b: its figures win over the recorded headers.
+    assert "reading_origin" not in by_id["b"] and by_id["b"]["source"] == _usage_snapshot()
+
+    claude = _result_provider(plugin_api.build_quotas_response({"anthropic": envelope}, now=NOW), "claude")
+    row = claude["accounts"][0]
+    assert row["status"] == "ok" and row["reading_origin"] == "response_headers" and row["reading_at"] == NOW - 120
+    assert [(w["label"], w["used_percent"]) for w in row["windows"]] == [("week", 48.0)]
+    assert "token-a" not in json.dumps(claude) and "sha256:" not in json.dumps(claude)
+
+
+def test_a_header_record_from_another_token_is_not_shown():
+    snapshots = [_oauth_snapshot("a", "token-now")]
+    with patch.object(plugin_api, "_fetch_account_usage", return_value=None):
+        envelope = asyncio.run(plugin_api._collect_usage_from_snapshots(
+            "anthropic", snapshots, "Claude", {}, header_records={"a": _header_record_for("token-before")}))
+    account = envelope["accounts"][0]
+    assert account["source"] is None and "reading_origin" not in account
+
+
+def test_a_header_record_not_tied_to_the_current_token_is_not_shown():
+    record = _header_record_for("token-a")
+    unfingerprinted = {k: v for k, v in record.items() if k != "token_fingerprint"}
+    for snapshot, header in ((_oauth_snapshot("a", ""), record), (_oauth_snapshot("a", "token-a"), unfingerprinted)):
+        with patch.object(plugin_api, "_fetch_account_usage", return_value=None):
+            envelope = asyncio.run(plugin_api._collect_usage_from_snapshots(
+                "anthropic", [snapshot], "Claude", {}, header_records={"a": header}))
+        assert envelope["accounts"][0]["source"] is None
+
+
+def test_a_later_profiles_reading_for_another_login_is_not_adopted(tmp_path):
+    def records(home):
+        return {"a": _header_record_for("token-b")} if home.name == "alpha" else {}
+
+    def snapshots(_module, _provider, home, **_):
+        return [_oauth_snapshot("a", "token-b" if home.name == "alpha" else "token-a")]
+
+    profiles = [("default", tmp_path / "default"), ("alpha", tmp_path / "alpha")]
+    with patch.object(plugin_api, "_snapshot_pool_for_profile", side_effect=snapshots), \
+            patch.object(plugin_api, "_read_header_records", side_effect=records), \
+            patch.object(plugin_api, "_fetch_account_usage", return_value=None):
+        source = asyncio.run(plugin_api._collect_usage_provider_cross_profile("anthropic", profiles, "Claude"))
+    assert source is not None
+    row = source["accounts"][0]
+    assert row["source"] is None and "reading_origin" not in row
+    # The merge key stays in the backend.
+    assert "sha256:" not in json.dumps(plugin_api.build_quotas_response({"anthropic": source}, now=NOW))
+
+
+def test_a_held_usage_reading_still_wins_over_recorded_headers():
+    snapshot = _oauth_snapshot("a", "token-a")
+    plugin_api._last_good["anthropic:a"] = (plugin_api.time.time() - 600, _usage_snapshot())
+    plugin_api._last_failure["anthropic:a"] = plugin_api.time.time()
+    envelope = asyncio.run(plugin_api._collect_usage_from_snapshots(
+        "anthropic", [snapshot], "Claude", {}, header_records={"a": _header_record_for("token-a")}))
+    account = envelope["accounts"][0]
+    assert account["source"] == _usage_snapshot() and account["stale_since"] is not None
+    assert "reading_origin" not in account
+
+
+def test_header_records_come_from_each_profiles_own_home_and_only_for_anthropic(tmp_path):
+    seen = []
+
+    def records(home):
+        seen.append(home)
+        return {"a": _header_record_for("token-a")}
+
+    snapshots = [_oauth_snapshot("a", "token-a")]
+    profiles = [("default", tmp_path / "root"), ("alpha", tmp_path / "root" / "profiles" / "alpha")]
+    with patch.object(plugin_api, "_snapshot_pool_for_profile", side_effect=lambda *a, **k: snapshots), \
+            patch.object(plugin_api, "_read_header_records", side_effect=records), \
+            patch.object(plugin_api, "_fetch_account_usage", return_value=None):
+        source = asyncio.run(plugin_api._collect_usage_provider_cross_profile("anthropic", profiles, "Claude"))
+        assert source is not None and source["accounts"][0]["reading_origin"] == "response_headers"
+        assert seen == [home for _, home in profiles]
+        seen.clear()
+        asyncio.run(plugin_api._collect_usage_provider_cross_profile("openai-codex", profiles, "Codex"))
+    assert seen == []
+
+
+def test_a_header_record_only_a_later_profile_has_still_shows(tmp_path):
+    def records(home):
+        return {"a": _header_record_for("token-a")} if home.name == "alpha" else {}
+
+    snapshots = [_oauth_snapshot("a", "token-a")]
+    for names in (("default", "alpha"), ("alpha", "default")):
+        profiles = [(name, tmp_path / name) for name in names]
+        with patch.object(plugin_api, "_snapshot_pool_for_profile", side_effect=lambda *a, **k: snapshots), \
+                patch.object(plugin_api, "_read_header_records", side_effect=records), \
+                patch.object(plugin_api, "_fetch_account_usage", return_value=None):
+            source = asyncio.run(plugin_api._collect_usage_provider_cross_profile("anthropic", profiles, "Claude"))
+        assert source is not None
+        row = source["accounts"][0]
+        assert row["reading_origin"] == "response_headers" and row["profile"] == names[0]
+
+
+def test_read_header_records_uses_hermes_reader_and_degrades_without_it(tmp_path):
+    calls = []
+    module = SimpleNamespace(
+        record_path=lambda home: calls.append(home) or home / "record.json",
+        read_record=lambda path: {"a": {"windows": {}}} if path == tmp_path / "record.json" else {},
+    )
+    real_import = plugin_api.importlib.import_module
+
+    def fake_import(name, *args):
+        return module if name == "agent.anthropic_unified_usage" else real_import(name, *args)
+
+    with patch.object(plugin_api.importlib, "import_module", side_effect=fake_import):
+        assert plugin_api._read_header_records(tmp_path) == {"a": {"windows": {}}}
+    assert calls == [tmp_path]
+
+    def missing(name, *args):
+        if name == "agent.anthropic_unified_usage":
+            raise ModuleNotFoundError(name)
+        return real_import(name, *args)
+
+    with patch.object(plugin_api.importlib, "import_module", side_effect=missing):
+        assert plugin_api._read_header_records(tmp_path) == {}
 
 
 def load_tests(loader, tests, pattern):

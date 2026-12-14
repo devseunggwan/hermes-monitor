@@ -111,6 +111,7 @@ Five-hour and weekly windows carry a pace reading. The bar in the menu marks how
 | `exhausted` | Hermes benched the account on a quota limit (the bench's reset time is shown), or a window read 100% and has not reset yet. |
 | `exhausted (estimated)` | Built from Hermes's bench record because no usage reading was available. |
 | `cached` | The last read failed; the account's last good figures are shown, for up to six hours. |
+| `headers HH:MM` | The usage endpoint cannot be read for this account (for example an inference-only token from `claude setup-token`), so the figures come from the rate-limit headers of Hermes's last request with it, received at that time. Needs a Hermes build that records them; a window whose reset has passed since shows its last figure greyed, marked `reset passed`. |
 | `n/a` | The monitor cannot tell the figure. |
 
 An exhausted Claude or Codex account keeps its five-hour and weekly rows: the limit that was hit reads 100%, a weekly-exhausted account's five-hour row reads 0% once five hours have passed since the bench, and a row the monitor cannot tell reads `n/a`. A weekly-exhausted account shows its five-hour row only when its last reading had one, since some Claude plans have no five-hour window. Other providers show a single `limit` row.

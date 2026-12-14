@@ -157,6 +157,60 @@ def reading_record(snapshot: Any) -> dict[str, Any] | None:
     return {"plan": plan if isinstance(plan, str) else None, "windows": windows}
 
 
+# Window names in Anthropic's ``anthropic-ratelimit-unified-<window>-*`` response headers, mapped to
+# the labels agent.account_usage gives the same windows.
+_HEADER_WINDOW_LABELS = {"5h": "five_hour", "7d": "seven_day"}
+READING_ORIGIN_HEADERS = "response_headers"
+
+
+def header_reading(record: Any) -> dict[str, Any] | None:
+    """Usage reading built from a Hermes record of Anthropic's unified rate-limit response headers.
+
+    The record keeps, per window, a utilization fraction (``0.48`` = 48 %), its reset epoch and the
+    time Hermes received it. Returns the reading shape the transforms accept, plus ``received_at``,
+    or ``None`` when the record has no usable window. Hermes keeps a window a later response omitted
+    with its older receive time, so ``received_at`` is the oldest receive time among windows that had
+    not reset by the newest response: a reading counts as taken after a bench only when every current
+    window in it was. Percentages keep full precision so that 99.99 %
+    does not read as a hit limit; the renderer rounds. ``mixed_receive_times`` marks a reading whose
+    windows arrived at different times, which gets no pace.
+    """
+    raw = _value(record, "windows")
+    if not isinstance(raw, Mapping):
+        return None
+    windows = []
+    received = []
+    for name, values in raw.items():
+        if not isinstance(values, Mapping):
+            continue
+        try:
+            fraction = float(values.get("utilization"))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if fraction != fraction or fraction in (float("inf"), float("-inf")):
+            continue
+        reset_at = _epoch(values.get("reset"))
+        windows.append({
+            "label": _HEADER_WINDOW_LABELS.get(str(name), str(name)),
+            "used_percent": fraction * 100,
+            "reset_at": reset_at,
+        })
+        captured_at = _epoch(values.get("captured_at"))
+        if captured_at is not None:
+            received.append((captured_at, reset_at))
+    if not windows or not received:
+        return None
+    newest = max(captured for captured, _ in received)
+    # A window that had already reset by the newest response is shown as reset, not as a current
+    # figure, so its old receive time does not age the reading.
+    current = [captured for captured, reset_at in received if reset_at is None or reset_at > newest]
+    reading = {"plan": None, "windows": windows, "received_at": min(current) if current else newest}
+    if len({captured for captured, _ in received}) > 1:
+        # Windows received at different times: one receive time cannot date them all for pace.
+        reading["mixed_receive_times"] = True
+    return reading
+
+
 def _claude(source: Any) -> dict[str, Any]:
     if source is None or isinstance(source, BaseException):
         return {"id": "claude", "label": "Claude", "status": "n/a", "windows": []}
@@ -272,6 +326,21 @@ def _account(raw: Any, transform: Any, index: int, now: int | None = None) -> di
         result["windows"] = [_with_pace(window, sampled_at) for window in windows]
     if stale_since is not None and status == "ok":
         result["stale_since"] = stale_since
+    if metadata.get("reading_origin") == READING_ORIGIN_HEADERS and status in ("ok", "exhausted") and not estimated:
+        # Figures from the rate-limit headers of Hermes's last request on this account, not from the
+        # usage API: say so and when, and mark windows whose reset has passed since (their figure is
+        # the one before that reset).
+        result["reading_origin"] = READING_ORIGIN_HEADERS
+        if isinstance(read_at, (int, float)):
+            result["reading_at"] = int(read_at)
+        if now is not None:
+            mixed = _value(source, "mixed_receive_times") is True
+            result["windows"] = [
+                {**{k: v for k, v in window.items() if k != "pace"}, "reset_passed": True}
+                if isinstance(window.get("reset_at"), int) and window["reset_at"] <= now
+                else ({k: v for k, v in window.items() if k != "pace"} if mixed else window)
+                for window in result["windows"]
+            ]
     if estimated:
         result["estimated"] = True
     pool_entries = metadata.get("pool_entries")
