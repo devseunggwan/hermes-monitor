@@ -1849,6 +1849,35 @@ def test_a_header_record_from_another_token_is_not_shown():
     assert account["source"] is None and "reading_origin" not in account
 
 
+def test_a_header_record_not_tied_to_the_current_token_is_not_shown():
+    record = _header_record_for("token-a")
+    unfingerprinted = {k: v for k, v in record.items() if k != "token_fingerprint"}
+    for snapshot, header in ((_oauth_snapshot("a", ""), record), (_oauth_snapshot("a", "token-a"), unfingerprinted)):
+        with patch.object(plugin_api, "_fetch_account_usage", return_value=None):
+            envelope = asyncio.run(plugin_api._collect_usage_from_snapshots(
+                "anthropic", [snapshot], "Claude", {}, header_records={"a": header}))
+        assert envelope["accounts"][0]["source"] is None
+
+
+def test_a_later_profiles_reading_for_another_login_is_not_adopted(tmp_path):
+    def records(home):
+        return {"a": _header_record_for("token-b")} if home.name == "alpha" else {}
+
+    def snapshots(_module, _provider, home, **_):
+        return [_oauth_snapshot("a", "token-b" if home.name == "alpha" else "token-a")]
+
+    profiles = [("default", tmp_path / "default"), ("alpha", tmp_path / "alpha")]
+    with patch.object(plugin_api, "_snapshot_pool_for_profile", side_effect=snapshots), \
+            patch.object(plugin_api, "_read_header_records", side_effect=records), \
+            patch.object(plugin_api, "_fetch_account_usage", return_value=None):
+        source = asyncio.run(plugin_api._collect_usage_provider_cross_profile("anthropic", profiles, "Claude"))
+    assert source is not None
+    row = source["accounts"][0]
+    assert row["source"] is None and "reading_origin" not in row
+    # The merge key stays in the backend.
+    assert "sha256:" not in json.dumps(plugin_api.build_quotas_response({"anthropic": source}, now=NOW))
+
+
 def test_a_held_usage_reading_still_wins_over_recorded_headers():
     snapshot = _oauth_snapshot("a", "token-a")
     plugin_api._last_good["anthropic:a"] = (plugin_api.time.time() - 600, _usage_snapshot())

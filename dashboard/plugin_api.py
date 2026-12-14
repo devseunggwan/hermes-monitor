@@ -771,12 +771,14 @@ def _secret_fingerprint(token: str) -> str:
 
 
 def _header_fallback(record: Any, snapshot: _PoolEntrySnapshot) -> dict[str, Any] | None:
-    """Reading from the entry's header record, when the record belongs to its current token."""
-    if not isinstance(record, dict):
+    """Reading from the entry's header record, when the record is known to belong to its current token.
+
+    A record without a fingerprint, or an entry whose token cannot be read now (e.g. an expired
+    borrowed login), cannot be tied to the current login and is not shown.
+    """
+    if not isinstance(record, dict) or not snapshot.access_token:
         return None
-    fingerprint = record.get("token_fingerprint")
-    # Another login on the same entry id: that account's figures must not show for this one.
-    if isinstance(fingerprint, str) and snapshot.access_token and fingerprint != _secret_fingerprint(snapshot.access_token):
+    if record.get("token_fingerprint") != _secret_fingerprint(snapshot.access_token):
         return None
     return header_reading(record)
 
@@ -849,6 +851,8 @@ async def _collect_usage_from_snapshots(
             "exhausted_until": snapshot.exhausted_until,
             "benched_at": snapshot.benched_at,
             "read_at": read_at,
+            # Cross-profile merge key only; never part of the payload (build_quotas_response picks its fields).
+            "credential_fingerprint": _secret_fingerprint(snapshot.access_token) if snapshot.access_token else None,
         }
         if origin is not None:
             account["reading_origin"] = origin
@@ -1180,7 +1184,11 @@ def _reading_key(account: dict[str, Any]) -> tuple[int, float]:
 
 
 def _adopt_better_reading(kept: dict[str, Any], other: dict[str, Any]) -> None:
-    """Move *other*'s reading onto *kept* when it ranks higher; every other field stays *kept*'s."""
+    """Move *other*'s reading onto *kept* when both hold the same credential and *other*'s ranks
+    higher; every other field stays *kept*'s. Profiles can keep one entry id for different logins."""
+    fingerprint = kept.get("credential_fingerprint")
+    if fingerprint is None or other.get("credential_fingerprint") != fingerprint:
+        return
     if _reading_key(other) >= _reading_key(kept):
         return
     for field in _READING_FIELDS:

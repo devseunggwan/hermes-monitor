@@ -582,6 +582,19 @@ def test_a_bench_after_an_older_kept_window_is_not_overridden_by_a_newer_one():
     assert account["status"] == "exhausted" and account["estimated"] is True
 
 
+def test_header_windows_received_apart_get_no_pace_and_together_keep_it():
+    from dashboard.quotas import header_reading
+
+    together = header_reading(_header_record(captured_at=NOW - 60))
+    apart = header_reading(_header_record(
+        captured_at=NOW - 60, **{"5h": {"utilization": 0.2, "reset": NOW + 3 * 3600, "captured_at": NOW - 3600}}))
+    assert together is not None and apart is not None
+    kept = _account(together, reading_origin="response_headers", read_at=together["received_at"])
+    dropped = _account(apart, reading_origin="response_headers", read_at=apart["received_at"])
+    assert "pace" in kept["windows"][0]
+    assert dropped["status"] == "ok" and all("pace" not in window for window in dropped["windows"])
+
+
 def test_a_header_window_just_under_its_limit_is_not_exhausted():
     from dashboard.quotas import header_reading
 
