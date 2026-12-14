@@ -74,7 +74,7 @@ def _write_auth_json(home: Path, credential_pool: dict) -> None:
 def test_routes_are_relative_and_registered():
     routes = plugin_api.router.routes
     assert all(isinstance(route, APIRoute) for route in routes)
-    assert {route.path for route in routes if isinstance(route, APIRoute)} == {"/workers", "/quotas"}
+    assert {route.path for route in routes if isinstance(route, APIRoute)} == {"/workers", "/quotas", "/pool-sync"}
 
 
 def test_deepseek_key_environment_wins_over_files():

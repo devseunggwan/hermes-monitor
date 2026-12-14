@@ -115,6 +115,12 @@ Five-hour and weekly windows carry a pace reading. The bar in the menu marks how
 
 An exhausted Claude or Codex account keeps its five-hour and weekly rows: the limit that was hit reads 100%, a weekly-exhausted account's five-hour row reads 0% once five hours have passed since the bench, and a row the monitor cannot tell reads `n/a`. A weekly-exhausted account shows its five-hour row only when its last reading had one, since some Claude plans have no five-hour window. Other providers show a single `limit` row.
 
+#### Shared pool
+
+When Claude accounts are shared between machines and mirrored into the local Hermes `anthropic` pool with the `claude-pool-sync` CLI, the last line of the Quotas menu reads `Shared pool  N accounts · M/N local`: how many accounts are shared, and how many of them the local pool holds. It turns orange while some are missing locally. The backend runs only `claude-pool-sync status --json`, never `sync`, and passes on only the two counts. When the CLI is not installed or fails, the line reads `n/a - <reason>` (`claude-pool-sync not found`, `timed out after 15 s`, `exited N`, `could not read the shared or local pool`, `printed no JSON object`) and the rest of the menu is unchanged.
+
+The backend looks for the CLI on `PATH`, then in the Hermes home's `bin` folder and `~/.local/bin`.
+
 ### Refresh and caching
 
 | What | Interval |
@@ -124,6 +130,7 @@ An exhausted Claude or Codex account keeps its five-hour and weekly rows: the li
 | Usage read per account | at most every 2 minutes |
 | Backoff after a failed usage read | 5 minutes |
 | Claude account email read | at most once a day (30 minutes after a failure) |
+| Shared pool line (read when the Quotas menu opens) | at most every 5 minutes |
 | External call timeout | 15 seconds |
 
 The refresh button skips the two-minute interval but not the backoff after a failed read, and rests for 30 seconds after each click, because usage endpoints answer bursts with rate limits that hold for minutes.
@@ -157,7 +164,8 @@ Each stored entry carries a truncated SHA-256 of the token it was read with, nev
 
 - each running card's title, card id and assignee, as written on the Kanban board;
 - the name of the Hermes profile each account comes from, and for DeepSeek the name of the place its key was read from (`env`, `root` or a profile name);
-- each Claude account's sign-in email.
+- each Claude account's sign-in email;
+- the number of shared Claude accounts and how many of them the local pool holds (no account names).
 
 These stay on your machine: the plugin sends them nowhere else.
 
@@ -185,8 +193,8 @@ Run the checks from the repository root. The type check uses [ty](https://docs.a
 
 | Path | Role |
 |---|---|
-| `dashboard/plugin_api.py` | Backend routes (`/workers`, `/quotas`) and data collection |
-| `dashboard/workers.py`, `dashboard/quotas.py` | Pure transformations into the payloads |
+| `dashboard/plugin_api.py` | Backend routes (`/workers`, `/quotas`, `/pool-sync`) and data collection |
+| `dashboard/workers.py`, `dashboard/quotas.py`, `dashboard/pool_sync.py` | Pure transformations into the payloads |
 | `desktop/plugin.js` | The Desktop half: footer items and menus |
 
 Changes are recorded in [CHANGELOG.md](CHANGELOG.md).

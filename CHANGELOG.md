@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The Quotas menu ends with a `Shared pool` line: how many Claude accounts a shared pool holds and how many of them the local Hermes pool has (`N accounts · M/N local`), read from `claude-pool-sync status --json` when the menu opens and held for five minutes. Only the two counts reach the UI; when the CLI is missing or fails, the line reads `n/a - <reason>`.
 - A failed usage read (e.g. the endpoint's 429) now falls back to the last good figures after a Desktop restart and in every backend on one Hermes home: each account's last reading and last failed read are kept in an owner-only file under the Hermes home (`cache/hermes-monitor/account-usage.json`, entries older than six hours dropped). Backends also share the five-minute backoff after a failed read, so a second backend no longer calls an account another backend just saw fail. A held reading and backoff belong to the token they were read with: when an entry's source signs in to another account, they are dropped instead of shown for the new login.
 - Pool entries signed in to the same account (same email) show as one row instead of one row per entry. The row keeps the entry with the newest reading and the newest bench of any entry, is marked active when any of its entries is, and says how many entries it stands for (`· 2 entries`). The provider header counts rows.
 - An exhausted row built from Hermes's bench record because no usage reading was available reads `· exhausted (estimated)`, so it is no longer shown the same as a measured 100%.

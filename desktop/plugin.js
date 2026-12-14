@@ -10,6 +10,8 @@
  *                before its reset.
  *                The provider set is dynamic (1..N): nothing here is keyed on a
  *                provider id, the shape of each entry decides how it renders.
+ *                Its menu ends with a Shared pool line (`/pool-sync`): how many
+ *                shared Claude accounts there are and how many the local pool holds.
  *
  * Both poll their own backend namespace via `ctx.rest` (namespace-relative
  * paths only — see the plugin contract). Periodic polling never bypasses the
@@ -51,6 +53,8 @@ const QUOTA_INTERVAL_MS = 60_000
 // After a forced refresh the button rests this long: every click re-reads every account, and the
 // usage API answers bursts with a 429 that holds for minutes.
 const FORCE_COOLDOWN_MS = 30_000
+// The shared pool line is read when the Quotas menu opens, at most this often (the backend holds it as long).
+const POOL_SYNC_STALE_MS = 300_000
 
 // Traffic-light colors for the worker states. Mid-saturation hues that stay
 // legible on both the light and dark themes (bars + status dots).
@@ -878,6 +882,47 @@ function renderForceRefreshButton(onRefresh, busy, generatedAt, cooldownUntil = 
   }, 'force-refresh')
 }
 
+/**
+ * The shared pool line's text and color from a `/pool-sync` payload: `N accounts · M/N local`, or
+ * `n/a - <reason>`. Counts only; the backend sends no account name.
+ */
+function poolSyncView(data, failed) {
+  if (failed) return { text: 'n/a - unavailable', color: null }
+  if (!data || typeof data !== 'object') return { text: '…', color: null }
+  const { shared, local } = data
+  if (data.state === 'ok' && Number.isInteger(shared) && Number.isInteger(local)) {
+    return { text: `${shared} accounts · ${local}/${shared} local`, color: local < shared ? ORANGE : null }
+  }
+  const reason = typeof data.error === 'string' && data.error.trim() ? data.error.trim() : 'unavailable'
+  return { text: `n/a - ${reason}`, color: null }
+}
+
+/**
+ * Bottom line of the Quotas menu: how many shared Claude accounts there are and how many the local pool
+ * holds. Mounted with the open menu, so it is read on opening, not polled.
+ */
+function PoolSyncLine({ ctx }) {
+  const query = useQuery({
+    queryKey: [ID, '/pool-sync'],
+    queryFn: () => ctx.rest('/pool-sync'),
+    staleTime: POOL_SYNC_STALE_MS,
+    retry: false
+  })
+  const view = poolSyncView(query.data, query.isError === true)
+  return jsxs('div', {
+    className: 'px-2 py-1 text-[0.625rem]',
+    style: { ...FOOTER_ROW, display: 'flex', gap: '0.5rem', width: '100%' },
+    children: [
+      jsx('span', { className: 'font-medium uppercase tracking-wide text-(--ui-text-quaternary)', children: 'Shared pool' }, 'label'),
+      jsx('span', {
+        className: view.color ? 'ml-auto tabular-nums' : 'ml-auto tabular-nums text-(--ui-text-secondary)',
+        style: { ...(view.color ? { color: view.color } : {}), overflow: 'hidden', textOverflow: 'ellipsis' },
+        children: view.text
+      }, 'value')
+    ]
+  })
+}
+
 function QuoteChip({ ctx }) {
   const { data, error, refreshFresh, refreshForce, forcing, cooldownUntil, close } = useMonitor(ctx, '/quotas', QUOTA_INTERVAL_MS)
 
@@ -922,7 +967,12 @@ function QuoteChip({ ctx }) {
         sideOffset: 8,
         // Capped so a long account email truncates instead of widening the menu.
         style: { minWidth: '20rem', maxWidth: '24rem', position: 'relative' },
-        children: [renderForceRefreshButton(refreshForce, forcing, data?.generated_at, cooldownUntil), ...menuChildren]
+        children: [
+          renderForceRefreshButton(refreshForce, forcing, data?.generated_at, cooldownUntil),
+          ...menuChildren,
+          jsx(DropdownMenuSeparator, {}, 'pool-sync-sep'),
+          jsx(PoolSyncLine, { ctx }, 'pool-sync')
+        ]
       })
     ]
   })

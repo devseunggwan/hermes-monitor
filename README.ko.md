@@ -115,6 +115,12 @@ hermes plugins enable hermes-monitor
 
 한도에 걸린 Claude·Codex 계정도 5시간 행과 주간 행을 유지합니다. 걸린 쪽 한도는 100% 로, 주간 한도에 걸린 계정의 5시간 행은 쉬기 시작한 뒤 5시간이 지나면 0% 로, 알 수 없는 행은 `n/a` 로 표시합니다. 주간 한도에 걸린 계정은 마지막 조회에 5시간 창이 있었을 때만 5시간 행을 보여 줍니다. 5시간 창이 없는 Claude 요금제도 있기 때문입니다. 다른 프로바이더는 `limit` 행 하나만 보여 줍니다.
 
+#### Shared pool
+
+여러 기기가 함께 쓰는 Claude 계정을 `claude-pool-sync` CLI 로 로컬 Hermes `anthropic` 풀에 옮겨 두는 경우, Quotas 메뉴 맨 아래 줄에 `Shared pool  N accounts · M/N local` 이 보입니다. 공유 계정 수와 그 가운데 로컬 풀에 있는 수입니다. 로컬에 없는 계정이 있으면 주황색입니다. 백엔드는 `claude-pool-sync status --json` 만 실행하고 `sync` 는 실행하지 않으며, 두 숫자만 넘깁니다. CLI 가 없거나 실패하면 그 줄에 `n/a - <이유>`(`claude-pool-sync not found`, `timed out after 15 s`, `exited N`, `could not read the shared or local pool`, `printed no JSON object`)가 보이고 메뉴의 나머지는 그대로입니다.
+
+백엔드는 CLI 를 `PATH` 에서 찾고, 없으면 Hermes 홈의 `bin` 폴더와 `~/.local/bin` 에서 찾습니다.
+
 ### 새로고침과 캐시
 
 | 항목 | 주기 |
@@ -124,6 +130,7 @@ hermes plugins enable hermes-monitor
 | 계정별 사용량 조회 | 최대 2분에 한 번 |
 | 조회 실패 뒤 대기 | 5분 |
 | Claude 계정 이메일 조회 | 최대 하루 한 번(실패 뒤 30분) |
+| Shared pool 줄(Quotas 메뉴를 열 때 읽음) | 최대 5분에 한 번 |
 | 외부 호출 제한 시간 | 15초 |
 
 새로고침 버튼은 2분 간격은 건너뛰지만 조회 실패 뒤의 대기는 지키며, 누를 때마다 30초 쉽니다. 사용량 API 는 몰린 요청에 몇 분씩 이어지는 속도 제한으로 답하기 때문입니다.
@@ -158,6 +165,7 @@ hermes plugins enable hermes-monitor
 - 실행 중인 카드의 제목, 카드 id, 담당자(Kanban 보드에 적힌 그대로)
 - 각 계정이 속한 Hermes 프로필 이름, DeepSeek 의 경우 키를 읽은 곳의 이름(`env`, `root` 또는 프로필 이름)
 - Claude 계정의 로그인 이메일
+- 공유 Claude 계정 수와 그 가운데 로컬 풀에 있는 수(계정 이름은 보내지 않음)
 
 이 값들은 내 컴퓨터 안에만 머물고, 플러그인이 다른 곳으로 보내지 않습니다.
 
@@ -185,8 +193,8 @@ node --check desktop/plugin.js
 
 | 경로 | 역할 |
 |---|---|
-| `dashboard/plugin_api.py` | 백엔드 경로(`/workers`, `/quotas`)와 데이터 수집 |
-| `dashboard/workers.py`, `dashboard/quotas.py` | 응답 데이터로 바꾸는 순수 변환 |
+| `dashboard/plugin_api.py` | 백엔드 경로(`/workers`, `/quotas`, `/pool-sync`)와 데이터 수집 |
+| `dashboard/workers.py`, `dashboard/quotas.py`, `dashboard/pool_sync.py` | 응답 데이터로 바꾸는 순수 변환 |
 | `desktop/plugin.js` | Desktop 쪽: 상태바 항목과 메뉴 |
 
 변경 내역은 [CHANGELOG.md](CHANGELOG.md) 에 있습니다.
