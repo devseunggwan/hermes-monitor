@@ -13,7 +13,10 @@ import inspect
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -34,6 +37,7 @@ except ImportError:  # Windows: the store is then guarded within one process onl
     fcntl = None
 
 try:
+    from .pool_sync import StatusRun, build_pool_sync_response
     from .quotas import build_quotas_response, reading_record
     from .workers import build_workers_response, hash_arguments
 except ImportError:  # Loaded by file path by the Hermes plugin loader: no package, no sys.path entry.
@@ -44,6 +48,8 @@ except ImportError:  # Loaded by file path by the Hermes plugin loader: no packa
         if spec is None or spec.loader is None:
             raise ImportError(f"cannot load sibling module {name!r}")
         module = _ilu.module_from_spec(spec)
+        # A dataclass looks its module up in sys.modules while the class is created.
+        sys.modules[spec.name] = module
         spec.loader.exec_module(module)
         return module
 
@@ -51,6 +57,8 @@ except ImportError:  # Loaded by file path by the Hermes plugin loader: no packa
     build_quotas_response, reading_record = _quotas.build_quotas_response, _quotas.reading_record
     _workers = _load_sibling("workers")
     build_workers_response, hash_arguments = _workers.build_workers_response, _workers.hash_arguments
+    _pool_sync = _load_sibling("pool_sync")
+    StatusRun, build_pool_sync_response = _pool_sync.StatusRun, _pool_sync.build_pool_sync_response
 
 
 router = APIRouter()
@@ -85,6 +93,10 @@ _workers_cache = TTLCache(WORKERS_CACHE_TTL_S)
 _quotas_cache = TTLCache()
 _workers_lock = asyncio.Lock()
 _quotas_lock = asyncio.Lock()
+# One status run identifies every pooled token with the provider and takes 3 to 9 s, so it is held longer.
+POOL_SYNC_CACHE_TTL_S = 300
+_pool_sync_cache = TTLCache(POOL_SYNC_CACHE_TTL_S)
+_pool_sync_lock = asyncio.Lock()
 
 
 def _readonly_connection(path: Path) -> sqlite3.Connection:
@@ -1343,3 +1355,53 @@ async def get_quotas(
         return build_quotas_response(sources, now=int(time.time()))
 
     return await _cached(_quotas_cache, _quotas_lock, fresh or force, build)
+
+
+POOL_SYNC_COMMAND = "claude-pool-sync"
+
+
+def _pool_sync_program() -> str | None:
+    """Path of the sync CLI: on ``PATH``, else in the folders it is installed into.
+
+    The Desktop backend's ``PATH`` may lack ``~/.local/bin`` and the Hermes ``bin`` folder.
+    """
+    found = shutil.which(POOL_SYNC_COMMAND)
+    if found:
+        return found
+    for folder in (_hermes_home() / "bin", Path.home() / ".local" / "bin"):
+        candidate = folder / POOL_SYNC_COMMAND
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def _run_pool_sync_status() -> StatusRun:
+    """Run ``claude-pool-sync status --json`` (read-only); its stderr is dropped, since it may name accounts."""
+    program = _pool_sync_program()
+    if program is None:
+        return StatusRun(failure=f"{POOL_SYNC_COMMAND} not found")
+    try:
+        completed = subprocess.run(
+            [program, "status", "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=TIMEOUT_S,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return StatusRun(failure=f"timed out after {TIMEOUT_S} s")
+    except OSError as error:
+        return StatusRun(failure=f"could not start ({_failure_name(error)})")
+    return StatusRun(returncode=completed.returncode, stdout=completed.stdout)
+
+
+@router.get("/pool-sync")
+async def get_pool_sync() -> dict[str, Any]:
+    """Shared and local account counts of the shared Claude pool; read when the Quotas menu opens."""
+    async def build() -> dict[str, Any]:
+        run = await asyncio.to_thread(_run_pool_sync_status)
+        return build_pool_sync_response(run, now=int(time.time()))
+
+    return await _cached(_pool_sync_cache, _pool_sync_lock, 0, build)
