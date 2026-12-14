@@ -1165,13 +1165,21 @@ def _snapshot_pool_for_profile(
         _reset_secret_scope(secret_token)
 
 
+def _reading_rank(account: dict[str, Any]) -> int:
+    """0 usage API reading, 1 recorded headers, 2 none: an older API reading still beats newer headers."""
+    if account.get("source") is None:
+        return 2
+    return 1 if account.get("reading_origin") == READING_ORIGIN_HEADERS else 0
+
+
 def _merge_same_account(
     order: list[str], accounts_by_id: dict[str, dict[str, Any]], entry_active: dict[str, bool]
 ) -> list[str]:
     """Collapse pool entries signed in to one account (same email) into one row.
 
     Two entries of one login report one quota, so listing both shows an account twice. The row
-    kept is the one with the newest reading (then pool order) and takes the newest bench of any
+    kept prefers a usage API reading over recorded headers, then the newest reading, then pool
+    order, and takes the newest bench of any
     entry; it is active when any of its entries is, and carries how many entries it stands for.
     Rows whose email is not confirmed for their current token (``identity_email``) stay apart.
     """
@@ -1190,7 +1198,8 @@ def _merge_same_account(
         if entry_id != group[0]:
             continue  # the group's row is placed where its first entry was
         members = group
-        kept = min(members, key=lambda member: (-(accounts_by_id[member].get("read_at") or 0.0), members.index(member)))
+        kept = min(members, key=lambda member: (
+            _reading_rank(accounts_by_id[member]), -(accounts_by_id[member].get("read_at") or 0.0), members.index(member)))
         row = {**accounts_by_id[kept], "pool_entries": len(members)}
         # A bench on any entry is the account's: carry the newest one so the transform can still
         # weigh it against the kept reading's time.

@@ -1727,6 +1727,17 @@ def test_merging_keeps_the_newest_reading_of_equal_rank():
         assert _merge(rows)["entry_id"] == "new"
 
 
+def test_merging_keeps_an_older_usage_api_reading_over_newer_headers():
+    api = {"entry_id": "api", "source": _usage_snapshot(10), "read_at": NOW - 600}
+    headers = {"entry_id": "headers", "source": _usage_snapshot(95), "read_at": NOW - 120,
+               "reading_origin": "response_headers"}
+    empty = {"entry_id": "empty", "source": None}
+    for rows in ([api, headers, empty], [empty, headers, api]):
+        assert _merge(rows)["entry_id"] == "api"
+    # With no API reading, recorded headers still beat an entry that has nothing.
+    assert _merge([empty, headers])["entry_id"] == "headers"
+
+
 def test_merging_keeps_a_newer_bench_from_another_entry():
     until = NOW + 2 * 86_400
     row = _merge([
