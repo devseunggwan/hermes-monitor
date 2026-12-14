@@ -6,6 +6,8 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -75,6 +77,22 @@ def test_routes_are_relative_and_registered():
     routes = plugin_api.router.routes
     assert all(isinstance(route, APIRoute) for route in routes)
     assert {route.path for route in routes if isinstance(route, APIRoute)} == {"/workers", "/quotas", "/pool-sync"}
+
+
+def test_plugin_api_loads_by_file_path_with_its_siblings():
+    """The Hermes loader runs plugin_api.py by file path, so the sibling modules load through `_load_sibling`."""
+    path = Path(plugin_api.__file__)
+    script = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('hm_file_loaded_api', {str(path)!r})\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "sys.modules[spec.name] = module\n"
+        "spec.loader.exec_module(module)\n"
+        "print(sorted(route.path for route in module.router.routes))\n"
+    )
+    completed = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=path.parent, check=False)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "['/pool-sync', '/quotas', '/workers']"
 
 
 def test_deepseek_key_environment_wins_over_files():

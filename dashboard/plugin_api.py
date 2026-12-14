@@ -16,6 +16,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -47,6 +48,8 @@ except ImportError:  # Loaded by file path by the Hermes plugin loader: no packa
         if spec is None or spec.loader is None:
             raise ImportError(f"cannot load sibling module {name!r}")
         module = _ilu.module_from_spec(spec)
+        # A dataclass looks its module up in sys.modules while the class is created.
+        sys.modules[spec.name] = module
         spec.loader.exec_module(module)
         return module
 
