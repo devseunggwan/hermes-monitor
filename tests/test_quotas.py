@@ -631,6 +631,14 @@ def test_a_header_window_past_its_reset_shows_its_last_figure_marked_passed():
     assert "pace" not in account["windows"][0]
 
 
+def test_a_usage_api_window_past_its_reset_is_marked_passed():
+    # A reading reused inside the refetch interval can outlive a window's reset.
+    account = _account(_Snapshot([_Window("Current session", 20.0, NOW - 60), _Window("Current week", 30.0, NOW + 86_400)]))
+    session, week = account["windows"]
+    assert session["reset_passed"] is True and "pace" not in session
+    assert "reset_passed" not in week and "pace" in week
+
+
 def test_a_full_header_window_before_its_reset_is_exhausted():
     from dashboard.quotas import header_reading
 

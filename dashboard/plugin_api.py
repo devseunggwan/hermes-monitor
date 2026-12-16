@@ -362,8 +362,9 @@ async def _collect_usage_provider(
 # so a failed read falls back to the previous figures (flagged stale) instead of n/a.
 LAST_GOOD_MAX_AGE_S = 6 * 3600
 # The endpoint rate-limits each account within a few calls (Retry-After of minutes), and Hermes
-# reads it too, so one account is read at most this often and backs off after a failure.
-MIN_REFETCH_S = 120
+# reads it too to rank pool entries, so one account is read at most this often and backs off
+# after a failure. With a dozen pooled accounts a two-minute interval kept the endpoint at 429.
+MIN_REFETCH_S = 600
 FAILURE_BACKOFF_S = 300
 _last_good: dict[str, tuple[float, Any]] = {}
 _last_failure: dict[str, float] = {}
@@ -396,7 +397,10 @@ def _recent(key: str | None, force: bool = False) -> tuple[Any, int | None] | No
     if now - _last_failure.get(key, 0.0) < FAILURE_BACKOFF_S:
         return _remember(key, None)
     cached = _last_good.get(key)
-    if not force and cached is not None and now - cached[0] < MIN_REFETCH_S:
+    # A failure newer than the held reading means its figures are not current: once the backoff ends,
+    # read again instead of serving them as fresh for the rest of the interval.
+    retry_failure = _last_failure.get(key, 0.0) > cached[0] if cached is not None else False
+    if not force and cached is not None and not retry_failure and now - cached[0] < MIN_REFETCH_S:
         return cached[1], None
     return None
 
