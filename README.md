@@ -128,13 +128,13 @@ The backend looks for the CLI on `PATH`, then in the Hermes home's `bin` folder 
 |---|---|
 | Workers poll | every 10 seconds |
 | Quotas poll and backend cache | every 60 seconds |
-| Usage read per account | at most every 2 minutes |
+| Usage read per account | at most every 10 minutes |
 | Backoff after a failed usage read | 5 minutes |
 | Claude account email read | at most once a day (30 minutes after a failure) |
 | Shared pool line (read when the Quotas menu opens) | at most every 5 minutes |
 | External call timeout | 15 seconds |
 
-The refresh button skips the two-minute interval but not the backoff after a failed read, and rests for 30 seconds after each click, because usage endpoints answer bursts with rate limits that hold for minutes.
+The refresh button skips the ten-minute interval but not the backoff after a failed read, and rests for 30 seconds after each click, because usage endpoints answer bursts with rate limits that hold for minutes.
 
 The per-account interval and backoff apply to pooled accounts only. The DeepSeek balance is requested again whenever the quota payload is rebuilt: at most once per 60-second poll, plus each time the Quotas menu is opened or refreshed.
 

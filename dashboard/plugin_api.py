@@ -362,8 +362,9 @@ async def _collect_usage_provider(
 # so a failed read falls back to the previous figures (flagged stale) instead of n/a.
 LAST_GOOD_MAX_AGE_S = 6 * 3600
 # The endpoint rate-limits each account within a few calls (Retry-After of minutes), and Hermes
-# reads it too, so one account is read at most this often and backs off after a failure.
-MIN_REFETCH_S = 120
+# reads it too to rank pool entries, so one account is read at most this often and backs off
+# after a failure. With a dozen pooled accounts a two-minute interval kept the endpoint at 429.
+MIN_REFETCH_S = 600
 FAILURE_BACKOFF_S = 300
 _last_good: dict[str, tuple[float, Any]] = {}
 _last_failure: dict[str, float] = {}
