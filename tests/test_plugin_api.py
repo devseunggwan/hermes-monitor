@@ -1311,6 +1311,26 @@ def test_force_rereads_inside_the_refetch_interval_but_keeps_the_failure_backoff
         assert len(calls) == 3 and plain[0] == _usage_snapshot(2) and plain[1] is not None
 
 
+def test_after_the_backoff_a_failed_read_is_retried_inside_the_refetch_interval():
+    snapshot = plugin_api._PoolEntrySnapshot("a", "acct", 0, "manual", "oauth", "t1", None, None, "anthropic")
+    calls = []
+
+    def fetch(*args):
+        calls.append(args)
+        return None if len(calls) == 2 else _usage_snapshot(len(calls))
+
+    with patch.object(plugin_api, "_fetch_account_usage", side_effect=fetch):
+        asyncio.run(plugin_api._snapshot_fetch("anthropic", snapshot, None))
+        failed = asyncio.run(plugin_api._snapshot_fetch("anthropic", snapshot, None, force=True))
+        assert len(calls) == 2 and failed[1] is not None
+        # The backoff ends while the held reading is still inside the refetch interval.
+        plugin_api._last_failure["anthropic:a"] -= plugin_api.FAILURE_BACKOFF_S + 1
+        stored_at, value = plugin_api._last_good["anthropic:a"]
+        plugin_api._last_good["anthropic:a"] = (stored_at - plugin_api.FAILURE_BACKOFF_S - 2, value)
+        retried = asyncio.run(plugin_api._snapshot_fetch("anthropic", snapshot, None))
+        assert len(calls) == 3 and retried == (_usage_snapshot(3), None)
+
+
 def test_quotas_route_force_skips_the_payload_cache_and_reaches_the_collector():
     received = []
 

@@ -397,7 +397,10 @@ def _recent(key: str | None, force: bool = False) -> tuple[Any, int | None] | No
     if now - _last_failure.get(key, 0.0) < FAILURE_BACKOFF_S:
         return _remember(key, None)
     cached = _last_good.get(key)
-    if not force and cached is not None and now - cached[0] < MIN_REFETCH_S:
+    # A failure newer than the held reading means its figures are not current: once the backoff ends,
+    # read again instead of serving them as fresh for the rest of the interval.
+    retry_failure = _last_failure.get(key, 0.0) > cached[0] if cached is not None else False
+    if not force and cached is not None and not retry_failure and now - cached[0] < MIN_REFETCH_S:
         return cached[1], None
     return None
 

@@ -328,19 +328,21 @@ def _account(raw: Any, transform: Any, index: int, now: int | None = None) -> di
         result["stale_since"] = stale_since
     if metadata.get("reading_origin") == READING_ORIGIN_HEADERS and status in ("ok", "exhausted") and not estimated:
         # Figures from the rate-limit headers of Hermes's last request on this account, not from the
-        # usage API: say so and when, and mark windows whose reset has passed since (their figure is
-        # the one before that reset).
+        # usage API: say so and when.
         result["reading_origin"] = READING_ORIGIN_HEADERS
         if isinstance(read_at, (int, float)):
             result["reading_at"] = int(read_at)
-        if now is not None:
-            mixed = _value(source, "mixed_receive_times") is True
-            result["windows"] = [
-                {**{k: v for k, v in window.items() if k != "pace"}, "reset_passed": True}
-                if isinstance(window.get("reset_at"), int) and window["reset_at"] <= now
-                else ({k: v for k, v in window.items() if k != "pace"} if mixed else window)
-                for window in result["windows"]
-            ]
+        if now is not None and _value(source, "mixed_receive_times") is True:
+            result["windows"] = [{k: v for k, v in window.items() if k != "pace"} for window in result["windows"]]
+    if now is not None and status in ("ok", "exhausted") and not estimated:
+        # A held reading can outlive a window's reset (header figures, or a usage-API reading reused
+        # inside the refetch interval): mark such windows, whose figure is the one before that reset.
+        result["windows"] = [
+            {**{k: v for k, v in window.items() if k != "pace"}, "reset_passed": True}
+            if isinstance(window.get("reset_at"), int) and window["reset_at"] <= now
+            else window
+            for window in result["windows"]
+        ]
     if estimated:
         result["estimated"] = True
     pool_entries = metadata.get("pool_entries")
